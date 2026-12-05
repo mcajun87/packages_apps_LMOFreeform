@@ -6,15 +6,19 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.os.Handler
+import android.os.Looper
 import android.os.UserHandle
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.WindowManager.LayoutParams
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.AbstractComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleRegistry
@@ -38,20 +42,21 @@ class SidebarView(
     private val callback: Callback
 ) : SavedStateRegistryOwner {
 
-    private var lifecycleRegistry = LifecycleRegistry(this)
+    private val lifecycleRegistry = LifecycleRegistry(this)
     override val lifecycle get() = lifecycleRegistry
 
     private val savedStateRegistryController = SavedStateRegistryController.create(this)
     override val savedStateRegistry get() = savedStateRegistryController.savedStateRegistry
 
-    private lateinit var composeView: View
+    private val composeView: View
     private var sidebarPositionX = 0
     private var sidebarPositionY = 0
     private var isShowing = false
+    private var isRemoved = false
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val layoutParams = LayoutParams()
     private val logger = Logger(TAG)
-    private val handler = Handler()
+    private val handler = Handler(Looper.getMainLooper())
 
     private val sharedPrefs by lazy {
         context.getSharedPreferences(SidebarApplication.CONFIG, Context.MODE_PRIVATE)
@@ -66,6 +71,41 @@ class SidebarView(
 
     init {
         savedStateRegistryController.performRestore(null)
+        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
+        composeView = object : AbstractComposeView(context) {
+            private val backCallback = OnBackInvokedCallback { removeView() }
+
+            override fun onAttachedToWindow() {
+                super.onAttachedToWindow()
+                findOnBackInvokedDispatcher()?.registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    backCallback
+                )
+            }
+
+            override fun onDetachedFromWindow() {
+                findOnBackInvokedDispatcher()?.unregisterOnBackInvokedCallback(backCallback)
+                super.onDetachedFromWindow()
+            }
+
+            @Composable
+            override fun Content() {
+                SidebarTheme {
+                    SidebarComposeView(
+                        viewModel = viewModel,
+                        launchApp = { launchAppInFreeform(it) },
+                        closeSidebar = { removeView() },
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .wrapContentWidth()
+                    )
+                }
+            }
+        }.apply {
+            setViewTreeLifecycleOwner(this@SidebarView)
+            setViewTreeSavedStateRegistryOwner(this@SidebarView)
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        }
     }
 
     private fun launchAppInFreeform(appInfo: AppInfo) {
@@ -81,13 +121,7 @@ class SidebarView(
 
     @SuppressLint("ClickableViewAccessibility")
     fun showView() {
-        if (isShowing) return
-
-        if (lifecycle.currentState == Lifecycle.State.DESTROYED) {
-            lifecycleRegistry = LifecycleRegistry(this)
-        }
-
-        initComposeView()
+        if (isShowing || isRemoved) return
 
         layoutParams.apply {
             type = LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -101,6 +135,8 @@ class SidebarView(
         }
 
         updateSidebarPosition()
+        isShowing = true
+
         composeView.translationX = sidebarPositionX * 1.0f * 200
         composeView.setOnTouchListener { view, event ->
             logger.d("composeView: $event")
@@ -112,30 +148,31 @@ class SidebarView(
         }
 
         handler.post {
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
             runCatching {
-                lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
                 windowManager.addView(composeView, layoutParams)
                 composeView.animate().translationX(0f).setDuration(300).start()
-                isShowing = true
             }.onFailure {
-                logger.e("failed to add sidebar view: ", it)
+                logger.e("wm.addView failed, bail out", it)
+                removeView()
             }
         }
     }
 
-    fun removeView(force: Boolean = false) {
-        if (!isShowing && !force) return
+    fun removeView() {
+        if (isRemoved) return
 
         logger.d("removeView")
+        isRemoved = true
+        isShowing = false
         handler.post {
             runCatching {
-                lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
                 windowManager.removeViewImmediate(composeView)
-                callback.onRemove()
-                isShowing = false
             }.onFailure {
-                logger.e("failed to remove sidebar view: $it")
+                logger.e("wm.removeViewImmediate failed", it)
             }
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+            callback.onRemove()
         }
     }
 
@@ -171,27 +208,6 @@ class SidebarView(
                     windowManager.updateViewLayout(composeView, layoutParams)
                 }.onFailure { e ->
                     logger.e("failed to updateViewLayout: ", e)
-                }
-            }
-        }
-    }
-
-    private fun initComposeView() {
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
-        composeView = ComposeView(context).apply {
-            setViewTreeLifecycleOwner(this@SidebarView)
-            setViewTreeSavedStateRegistryOwner(this@SidebarView)
-            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
-                SidebarTheme {
-                    SidebarComposeView(
-                        viewModel = viewModel,
-                        launchApp = { launchAppInFreeform(it) },
-                        closeSidebar = { removeView() },
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .wrapContentWidth()
-                    )
                 }
             }
         }

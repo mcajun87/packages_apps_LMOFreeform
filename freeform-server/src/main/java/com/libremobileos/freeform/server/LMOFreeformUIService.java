@@ -10,6 +10,7 @@ import android.hardware.display.DisplayManagerInternal;
 import android.os.Binder;
 import android.os.Handler;
 import android.os.IBinder;
+import android.os.Process;
 import android.os.RemoteException;
 import android.os.ServiceManager;
 import android.util.ArrayMap;
@@ -18,20 +19,27 @@ import android.view.Surface;
 
 import java.util.Map;
 
+import com.android.server.ServiceThread;
+
+import com.libremobileos.freeform.ILMOFreeformCloseAnimator;
 import com.libremobileos.freeform.ILMOFreeformDisplayCallback;
 import com.libremobileos.freeform.ILMOFreeformUIService;
+import com.libremobileos.freeform.server.ui.FreeformCloseAnimation;
 import com.libremobileos.freeform.server.ui.FreeformWindowManager;
 
 public class LMOFreeformUIService extends ILMOFreeformUIService.Stub {
 
     private static final String TAG = "LMOFreeform/LMOFreeformUIService";
     private static final String SERVICE_NAME = "lmo_freeform";
+    private static final String PERMISSION_START_FREEFORM =
+            "com.libremobileos.permission.START_FREEFORM";
 
     private Context systemContext = null;
     private DisplayManagerInternal displayManager = null;
     private LMOFreeformService lmoFreeformService = null;
     // private Handler uiHandler = null;
-    private Handler handler = new Handler();
+    // Keep freeform UI work off the system_server main looper.
+    private Handler handler = null;
 
     public LMOFreeformUIService(Context context, DisplayManagerInternal displayManager, LMOFreeformService lmoFreeformService) {
         if (null == context || null == displayManager || null == lmoFreeformService) return;
@@ -41,6 +49,10 @@ public class LMOFreeformUIService extends ILMOFreeformUIService.Stub {
         this.lmoFreeformService = lmoFreeformService;
         // this.uiHandler = displayManager.getUiHandler();
         // this.handler = displayManager.getHandler();
+        ServiceThread thread = new ServiceThread(
+                "LMOFreeformUIService", Process.THREAD_PRIORITY_DISPLAY, true /*allowIo*/);
+        thread.start();
+        handler = thread.getThreadHandler();
 
         SystemServiceHolder.init();
         try {
@@ -108,6 +120,18 @@ public class LMOFreeformUIService extends ILMOFreeformUIService.Stub {
             throw new SecurityException("Caller must be system");
         }
         displayManager.releaseFreeform(appToken);
+    }
+
+    @Override
+    public void setCloseAnimator(ILMOFreeformCloseAnimator animator) {
+        systemContext.enforceCallingPermission(PERMISSION_START_FREEFORM, "setCloseAnimator");
+        FreeformCloseAnimation.INSTANCE.setAnimator(animator);
+    }
+
+    @Override
+    public void setRecentsVisible(boolean visible) {
+        systemContext.enforceCallingPermission(PERMISSION_START_FREEFORM, "setRecentsVisible");
+        FreeformWindowManager.setHiddenForRecents(visible);
     }
 
     @Override

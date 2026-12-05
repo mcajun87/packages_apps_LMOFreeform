@@ -1,6 +1,7 @@
 package com.android.server.display;
 
 import static com.android.server.display.DisplayDeviceInfo.FLAG_TRUSTED;
+import static com.android.server.display.DisplayModeFactory.createMode;
 
 import android.content.Context;
 import android.os.Handler;
@@ -16,14 +17,12 @@ import android.view.Surface;
 import android.view.SurfaceControl;
 
 import java.io.PrintWriter;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import com.android.server.display.feature.DisplayManagerFlags;
 import com.android.server.display.utils.DebugTransactionDetails;
 import com.libremobileos.freeform.ILMOFreeformDisplayCallback;
 
 public class LMOFreeformDisplayAdapter extends DisplayAdapter {
-    private static final AtomicInteger sNextModeId = new AtomicInteger(1_000_000);
     private static final String TAG = "LMOFreeform/LMOFreeformDisplayAdapter";
     // Unique id prefix for freeform displays.
     public static final String UNIQUE_ID_PREFIX = "lmo-freeform:";
@@ -72,7 +71,9 @@ public class LMOFreeformDisplayAdapter extends DisplayAdapter {
         synchronized (getSyncRoot()) {
             IBinder appToken = callback.asBinder();
             FreeformFlags flags = new FreeformFlags(secure, ownContentOnly, shouldShowSystemDecorations);
-	    IBinder displayToken = DisplayControl.createVirtualDisplay(name, flags.mSecure, false /* optimizeForPower */, UNIQUE_ID_PREFIX + name, Process.myUid(), refreshRate);
+            IBinder displayToken = DisplayControl.createVirtualDisplay(name, flags.mSecure,
+                    false /* optimizeForPower */, UNIQUE_ID_PREFIX + name, Process.myUid(),
+                    refreshRate);
             FreeformDisplayDevice device = new FreeformDisplayDevice(displayToken, UNIQUE_ID_PREFIX + name, width, height, densityDpi,
                     refreshRate, presentationDeadlineNanos,
                     flags, surface, new Callback(callback, mHandler), callback.asBinder());
@@ -162,7 +163,7 @@ public class LMOFreeformDisplayAdapter extends DisplayAdapter {
                               FreeformFlags flags,
                               Surface surface, Callback callback, IBinder appToken) {
 
-       super(LMOFreeformDisplayAdapter.this, displayToken, uniqueId, getContext());
+            super(LMOFreeformDisplayAdapter.this, displayToken, uniqueId, getContext());
             mName = uniqueId;
             mRefreshRate = refreshRate;
             mDisplayPresentationDeadlineNanos = presentationDeadlineNanos;
@@ -186,20 +187,16 @@ public class LMOFreeformDisplayAdapter extends DisplayAdapter {
                 mMode = createMode(width, height, mRefreshRate);
                 mDensityDpi = densityDpi;
                 mInfo = null;
+                mPendingChanges |= PENDING_RESIZE;
             }
         }
 
-        private Display.Mode createMode(int width, int height, float refreshRate) {
-            final int modeId = sNextModeId.getAndIncrement();
-            return new Display.Mode(modeId, width, height, refreshRate);
-        }
-
         public void destroyLocked(boolean binderAlive) {
+            DisplayControl.destroyVirtualDisplay(getDisplayTokenLocked());
             if (mSurface != null) {
                 mSurface.release();
                 mSurface = null;
             }
-            DisplayControl.destroyVirtualDisplay(getDisplayTokenLocked());
             if (binderAlive) {
                 mCallback.dispatchDisplayStopped();
             }
@@ -210,22 +207,22 @@ public class LMOFreeformDisplayAdapter extends DisplayAdapter {
             return false;
         }
 
-	@Override
-	public void configureSurfaceLocked(SurfaceControl.Transaction t) {
-    	    if ((mPendingChanges & PENDING_SURFACE_CHANGE) != 0) {
+        @Override
+        public void configureSurfaceLocked(SurfaceControl.Transaction t) {
+            if ((mPendingChanges & PENDING_SURFACE_CHANGE) != 0) {
                 setSurfaceLocked(t, mSurface);
                 mPendingChanges &= ~PENDING_SURFACE_CHANGE;
-    	    }
-	}
+            }
+        }
 
-	@Override
-	public void configureDisplaySizeLocked(SurfaceControl.Transaction t,
-	        DebugTransactionDetails debugTransactionDetails) {
-    	    if ((mPendingChanges & PENDING_RESIZE) != 0) {
-                t.setDisplaySize(getDisplayTokenLocked(), mWidth, mHeight);
+        @Override
+        public void configureDisplaySizeLocked(SurfaceControl.Transaction t,
+                DebugTransactionDetails debugTransactionDetails) {
+            if ((mPendingChanges & PENDING_RESIZE) != 0) {
+                setDisplaySizeLocked(t, mWidth, mHeight, debugTransactionDetails);
                 mPendingChanges &= ~PENDING_RESIZE;
-    	    }
-	}
+            }
+        }
 
         @Override
         public void binderDied() {
